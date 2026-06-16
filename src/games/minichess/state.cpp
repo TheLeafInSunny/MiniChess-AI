@@ -56,6 +56,57 @@ static int king_tropism(
     }
     return 0;
 }
+/*
+
+白兵越往 row 0 越接近升變。
+黑兵越往 row BOARD_H-1 越接近升變。
+progress 越大，代表越快變 queen。
+*/
+//promotion bonus
+static int pawn_promotion_bonus(int owner, int row){
+    int progress = 0;
+
+    if(owner == 0){
+        // White pawns start around row 4 and promote at row 0.
+        progress = (BOARD_H - 2) - row;
+    }else{
+        // Black pawns start around row 1 and promote at row BOARD_H - 1.
+        progress = row - 1;
+    }
+
+    if(progress < 0){
+        progress = 0;
+    }
+
+    int bonus = 5 * progress;
+
+    // One step away from promotion is especially dangerous.
+    if((owner == 0 && row == 1) ||
+       (owner == 1 && row == BOARD_H - 2)){
+        bonus += 25;
+    }
+
+    return bonus;
+}
+
+static int promotion_bonus(int piece_type, int side, int row){
+    if(piece_type != 1){
+        return 0;
+    }
+
+    // In MiniChess, white pawns move toward row 0, black pawns move
+    // toward row BOARD_H - 1.  A pawn closer to promotion is more
+    // dangerous, so it receives a small positional bonus.
+    int progress = (side == 0) ? (BOARD_H - 1 - row) : row;
+    int bonus = 4 * progress;
+
+    // A pawn one move away from promotion is much more urgent.
+    if((side == 0 && row == 1) || (side == 1 && row == BOARD_H - 2)){
+        bonus += 25;
+    }
+
+    return bonus;
+}
 
 
 /*============================================================
@@ -109,13 +160,17 @@ int State::evaluate(
                 int self_piece = self_board[i][j];
                 int oppn_piece = oppn_board[i][j];
 
-                if(self_piece){
-                    int pst_r = (this->player == 0) ? i : BOARD_H - 1 - i;//處理黑白方向相反
+              if(self_piece){
+                    int pst_r = (this->player == 0) ? i : BOARD_H - 1 - i;
                     self_score += kp_material[self_piece];
-                    self_score += pst[self_piece - 1][pst_r][j];//加位置分數
+                    self_score += pst[self_piece - 1][pst_r][j];
 
-                    if(oppn_kr != -1){//加 king tropism，攻王接近度分數
+                    if(oppn_kr != -1){
                         self_score += king_tropism(self_piece, i, j, oppn_kr, oppn_kc);
+                    }
+
+                    if(self_piece == 1){
+                        self_score += pawn_promotion_bonus(this->player, i);
                     }
                 }
 
@@ -127,6 +182,10 @@ int State::evaluate(
 
                     if(self_kr != -1){
                         oppn_score += king_tropism(oppn_piece, i, j, self_kr, self_kc);
+                    }
+
+                    if(oppn_piece == 1){
+                        oppn_score += pawn_promotion_bonus(oppn_player, i);
                     }
                 }
             }
@@ -142,10 +201,13 @@ int State::evaluate(
 
                 if(self_piece){//如果我這格有棋子，就把這個棋子的價值加到 self_score
                     self_score += simple_material[self_piece];
+                    self_score += promotion_bonus(self_piece, this->player, i) / 10;
                 }
 
                 if(oppn_piece){
+                    int oppn_player = 1 - this->player;
                     oppn_score += simple_material[oppn_piece];
+                    oppn_score += promotion_bonus(oppn_piece, oppn_player, i) / 10;
                 }
             }
         }
@@ -232,13 +294,23 @@ State* State::next_state(const Move& move){
 
     Board next = this->board;
     Point from = move.first, to = move.second;
+
+    // str_to_move() may encode a promotion suffix by storing
+    // to.first as actual_row + k * BOARD_H.  Normalize before
+    // using it as an array index, so externally supplied moves
+    // like e2e1q remain safe.
+    bool requested_promotion = (to.first >= (size_t)BOARD_H);
+    if(requested_promotion){
+        to.first %= BOARD_H;
+    }
+
     int p = this->player;
     int opp = 1 - p;
 
     int8_t orig_piece = next.board[p][from.first][from.second];
     int8_t moved = orig_piece;
     //promotion for pawn
-    if(moved == 1 && (to.first==BOARD_H-1 || to.first==0)){
+    if(moved == 1 && (requested_promotion || to.first==BOARD_H-1 || to.first==0)){
         moved = 5;
     }
 

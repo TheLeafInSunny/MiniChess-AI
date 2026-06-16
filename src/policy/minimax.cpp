@@ -1,6 +1,111 @@
 #include <utility>
+#include <algorithm>
+#include <cstdlib>
 #include "state.hpp"
 #include "minimax.hpp"
+
+/*============================================================
+ * Move ordering helper
+ *
+ * Alpha-Beta and PVS prune more effectively when strong moves
+ * are searched earlier. This changes only the search order, not
+ * the legality of moves.
+ *============================================================*/
+static int norm_row(int r){
+    if(r >= BOARD_H){
+        r %= BOARD_H;
+    }
+    return r;
+}
+
+static bool in_board(int r, int c){
+    return r >= 0 && r < BOARD_H && c >= 0 && c < BOARD_W;
+}
+
+static int safe_piece_at(State* state, int player, int r, int c){
+    r = norm_row(r);
+    if(player < 0 || player > 1 || !in_board(r, c)){
+        return 0;
+    }
+    return state->piece_at(player, r, c);
+}
+
+static int order_piece_value(int piece){
+    static const int v[7] = {0, 20, 60, 70, 80, 200, 100000};
+    if(piece < 0 || piece > 6){
+        return 0;
+    }
+    return v[piece];
+}
+
+static bool is_promotion_move(State* state, const Move& action){
+    int r1 = norm_row((int)action.first.first);
+    int c1 = (int)action.first.second;
+    int r2 = norm_row((int)action.second.first);
+    int c2 = (int)action.second.second;
+
+    if(!in_board(r1, c1) || !in_board(r2, c2)){
+        return false;
+    }
+
+    int mover = state->piece_at(state->player, r1, c1);
+    if(mover != 1){
+        return false;
+    }
+
+    return (state->player == 0 && r2 == 0) ||
+           (state->player == 1 && r2 == BOARD_H - 1);
+}
+
+static int move_order_score(State* state, const Move& action){
+    int self = state->player;
+    int opp = 1 - self;
+
+    int r1 = norm_row((int)action.first.first);
+    int c1 = (int)action.first.second;
+    int r2 = norm_row((int)action.second.first);
+    int c2 = (int)action.second.second;
+
+    if(!in_board(r1, c1) || !in_board(r2, c2)){
+        return -1000000;
+    }
+
+    int mover = safe_piece_at(state, self, r1, c1);
+    int captured = safe_piece_at(state, opp, r2, c2);
+
+    int score = 0;
+
+    // Capturing the king is always the most urgent move.
+    if(captured == 6){
+        score += 900000;
+    }
+
+    // MVV-LVA: capture valuable pieces earlier, especially with cheaper pieces.
+    if(captured){
+        score += 10 * order_piece_value(captured) - order_piece_value(mover);
+    }
+
+    // Pawn promotion is usually tactically important.
+    if(is_promotion_move(state, action)){
+        score += 500;
+    }
+
+    // Small tie-breaker: central squares usually give more mobility.
+    int center_dist = std::abs(r2 - BOARD_H / 2) + std::abs(c2 - BOARD_W / 2);
+    score += 10 - center_dist;
+
+    return score;
+}
+
+static void order_actions(State* state){
+    std::stable_sort(
+        state->legal_actions.begin(),
+        state->legal_actions.end(),
+        [state](const Move& a, const Move& b){
+            return move_order_score(state, a) > move_order_score(state, b);
+        }
+    );
+}
 
 /*
 depth <= 0：
@@ -22,6 +127,7 @@ depth <= 0：
 在 depth 到了之後，建立一棵「只包含吃子 move」的小搜尋樹。
 */
 
+
 /*============================================================
  * Quiescence Search helper
  *
@@ -30,9 +136,9 @@ depth <= 0：
  *============================================================*/
 static bool is_capture_move(State* state, const Move& action){
     int opp = 1 - state->player;
-    int r = (int)action.second.first;
+    int r = norm_row((int)action.second.first);
     int c = (int)action.second.second;
-    return state->piece_at(opp, r, c) != 0;//看目的地有沒有對手棋子。有的話，這步就是吃子。
+    return safe_piece_at(state, opp, r, c) != 0;
 }
 /*
 1. 更新搜尋資訊 nodes / seldepth
@@ -77,6 +183,7 @@ static int quiescence(
     if(state->legal_actions.empty() && state->game_state == UNKNOWN){
         state->get_legal_actions();
     }
+    order_actions(state);
 
     if(state->game_state == WIN){
         return P_MAX - ply;
@@ -90,6 +197,8 @@ static int quiescence(
     if(state->check_repetition(history, rep_score)){
         return rep_score;
     }
+
+    order_actions(state);
 
     history.push(state->hash());
 
@@ -184,6 +293,7 @@ int MiniMax::eval_ctx(
     if(state->legal_actions.empty() && state->game_state == UNKNOWN){
         state->get_legal_actions();
     }
+    order_actions(state);
 
     /* === Terminal / leaf checks === */
 
@@ -203,6 +313,9 @@ int MiniMax::eval_ctx(
     if(state->check_repetition(history, rep_score)){
         return rep_score;
     }
+
+    order_actions(state);
+
     history.push(state->hash());
 
     if(depth <= 0){
@@ -264,6 +377,7 @@ SearchResult MiniMax::search(
     if(!state->legal_actions.size()){
         state->get_legal_actions();
     }
+    order_actions(state);
 
     int best_score = M_MAX - 10;
     int move_index = 0;
@@ -335,6 +449,7 @@ int AlphaBeta::eval_ctx(
     if(state->legal_actions.empty() && state->game_state == UNKNOWN){
         state->get_legal_actions();
     }
+    order_actions(state);
 
     if(state->game_state == WIN){
         return P_MAX - ply;
@@ -353,6 +468,8 @@ int AlphaBeta::eval_ctx(
     if(depth <= 0 && p.use_quiescence){//modify for q
         return quiescence(state, alpha, beta, history, ply, ctx, p);
     }
+
+    order_actions(state);
 
     history.push(state->hash());
 
@@ -446,6 +563,7 @@ SearchResult AlphaBeta::search(
     if(state->legal_actions.empty()){
         state->get_legal_actions();
     }
+    order_actions(state);
 
     int alpha = M_MAX;
     int beta = P_MAX;
@@ -573,6 +691,7 @@ int PVS::eval_ctx(
     if(state->legal_actions.empty() && state->game_state == UNKNOWN){
         state->get_legal_actions();
     }
+    order_actions(state);//move order
 
     if(state->game_state == WIN){
         return P_MAX - ply;
@@ -591,6 +710,7 @@ int PVS::eval_ctx(
         return quiescence(state, alpha, beta, history, ply, ctx, p);
     }
 
+    order_actions(state);
 
     history.push(state->hash());
 
@@ -739,6 +859,7 @@ SearchResult PVS::search(
     if(state->legal_actions.empty()){
         state->get_legal_actions();
     }
+    order_actions(state);
 
     int alpha = M_MAX;
     int beta = P_MAX;
